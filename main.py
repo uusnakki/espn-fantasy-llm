@@ -18,11 +18,11 @@ load_dotenv()
 
 # ---------- SETTINGS ----------
 
-LM_STUDIO_URL = os.getenv(
-    "LM_STUDIO_URL",
+LLM_API_URL = os.getenv(
+    "LLM_API_URL",
     "http://127.0.0.1:1234/v1/chat/completions",
 )
-LM_STUDIO_MODEL = os.getenv("LM_STUDIO_MODEL", "")
+LLM_MODEL = os.getenv("LLM_MODEL", "")
 ESPN_YEAR = int(os.getenv("ESPN_YEAR", "2026"))
 ESPN_TEAM_ID = int(os.getenv("ESPN_TEAM_ID", "1"))
 
@@ -158,12 +158,12 @@ def build_roster_context():
 # ---------- LM STUDIO STREAMING ----------
 
 async def lm_studio_streamer(messages: list) -> AsyncIterator[str]:
-    if not LM_STUDIO_MODEL:
-        yield "\n[Virhe: LM_STUDIO_MODEL puuttuu .env-tiedostosta.]"
+    if not LLM_MODEL:
+        yield "\n[Error: LLM_MODEL is missing from .env file]"
         return
 
     payload = {
-        "model": LM_STUDIO_MODEL,
+        "model": LLM_MODEL,
         "messages": messages,
         "stream": True,
         "temperature": 0.3,
@@ -176,7 +176,7 @@ async def lm_studio_streamer(messages: list) -> AsyncIterator[str]:
         async with app.state.llm_semaphore:
             async with client.stream(
                 "POST",
-                LM_STUDIO_URL,
+                LLM_API_URL,
                 json=payload,
             ) as response:
 
