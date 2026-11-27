@@ -1,4 +1,3 @@
-
 import os
 import json
 import asyncio
@@ -31,7 +30,7 @@ MAX_CONCURRENT_LLM_REQUESTS = int(
     os.getenv("MAX_CONCURRENT_LLM_REQUESTS", "1")
 )
 
-SYSTEM_PROMPT = """You are LokkiContext, an expert NFL Fantasy Football assistant.
+SYSTEM_PROMPT = """You are an expert NFL Fantasy Football assistant.
 
 Use the supplied league data as the source of truth.
 Never invent player statistics, injuries, projections, or league settings.
@@ -46,9 +45,10 @@ Respond in the user's language.
 
 # ---------- APP LIFECYCLE ----------
 
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Shared HTTP connection pool for LM Studio
+    # Shared HTTP connection pool for the LLM API
     app.state.http = httpx.AsyncClient(
         timeout=httpx.Timeout(
             connect=5.0,
@@ -74,14 +74,15 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="LokkiContext",
-    description="LokkiContext — paikallinen NFL Fantasy Football -avustaja",
+    title="espn-fantasy-llm",
+    description="espn-fantasy-llm — local NFL Fantasy Football assistant",
     version="1.0.0",
     lifespan=lifespan,
 )
 
 
 # ---------- REQUEST MODEL ----------
+
 
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
@@ -94,7 +95,7 @@ _league_lock = threading.Lock()
 
 
 def get_cached_league():
-    """Lataa liigan vain kerran prosessia kohden."""
+    """Load the league only once per process."""
     global _cached_league
 
     if _cached_league is not None:
@@ -108,7 +109,7 @@ def get_cached_league():
 
         league_id = os.getenv("ESPN_LEAGUE_ID")
         if not league_id:
-            raise RuntimeError("ESPN_LEAGUE_ID puuttuu .env-tiedostosta")
+            raise RuntimeError("ESPN_LEAGUE_ID is missing from .env file")
 
         league = League(
             league_id=int(league_id),
@@ -118,20 +119,20 @@ def get_cached_league():
         )
 
         _cached_league = league
-        print("ESPN-liiga ladattu välimuistiin.")
+        print("ESPN league loaded into cache.")
         return _cached_league
 
 
 def build_roster_context():
-    """Muodostaa kompaktin datan LLM:lle."""
+    """Build compact league and roster data for the LLM."""
     league = get_cached_league()
 
     if not league.teams:
-        raise RuntimeError("ESPN-liigassa ei ole joukkueita.")
+        raise RuntimeError("No teams found in the ESPN league.")
 
     if not 1 <= ESPN_TEAM_ID <= len(league.teams):
         raise RuntimeError(
-            f"ESPN_TEAM_ID={ESPN_TEAM_ID} ei vastaa liigan joukkuetta."
+            f"ESPN_TEAM_ID={ESPN_TEAM_ID} does not match any team in the league."
         )
 
     team = league.teams[ESPN_TEAM_ID - 1]
@@ -155,11 +156,12 @@ def build_roster_context():
     }
 
 
-# ---------- LM STUDIO STREAMING ----------
+# ---------- LLM STREAMING ----------
 
-async def lm_studio_streamer(messages: list) -> AsyncIterator[str]:
+
+async def llm_streamer(messages: list) -> AsyncIterator[str]:
     if not LLM_MODEL:
-        yield "\n[Error: LLM_MODEL is missing from .env file]"
+        yield "\n[Error: LLM_MODEL is missing from .env file.]"
         return
 
     payload = {
@@ -185,10 +187,10 @@ async def lm_studio_streamer(messages: list) -> AsyncIterator[str]:
                         "utf-8", errors="replace"
                     )
                     print(
-                        f"LM Studio HTTP {response.status_code}: {body}"
+                        f"LLM API HTTP {response.status_code}: {body}"
                     )
                     yield (
-                        f"\n[LM Studio -virhe: HTTP "
+                        f"\n[LLM API error: HTTP "
                         f"{response.status_code}]"
                     )
                     return
@@ -207,7 +209,7 @@ async def lm_studio_streamer(messages: list) -> AsyncIterator[str]:
                     except json.JSONDecodeError:
                         continue
 
-                    # OpenAI-yhteensopivan API:n tekstipalat
+                    # Text chunks from the OpenAI-compatible API
                     choices = event.get("choices", [])
                     if not choices:
                         continue
@@ -219,8 +221,8 @@ async def lm_studio_streamer(messages: list) -> AsyncIterator[str]:
                         yield content
 
     except httpx.RequestError as exc:
-        print(f"Yhteysvirhe LM Studioon: {exc}")
-        yield "\n[LM Studio ei vastaa. Tarkista palvelin ja API-osoite.]"
+        print(f"Connection error to LLM API: {exc}")
+        yield "\n[LLM server is unreachable. Check the server and API URL.]"
 
     except asyncio.CancelledError:
         # Browser aborted the request: release resources.
@@ -228,6 +230,7 @@ async def lm_studio_streamer(messages: list) -> AsyncIterator[str]:
 
 
 # ---------- API ----------
+
 
 @app.get("/health")
 async def health():
@@ -242,10 +245,10 @@ async def chat_endpoint(request: ChatRequest):
         roster_info = await run_in_threadpool(build_roster_context)
 
     except Exception as exc:
-        print(f"ESPN-datan käsittely epäonnistui: {exc}")
+        print(f"Failed to process ESPN data: {exc}")
         raise HTTPException(
             status_code=502,
-            detail="ESPN-liigan tietojen haku epäonnistui.",
+            detail="Failed to fetch ESPN league data.",
         ) from exc
 
     roster_json = json.dumps(
@@ -270,7 +273,7 @@ async def chat_endpoint(request: ChatRequest):
     ]
 
     return StreamingResponse(
-        lm_studio_streamer(messages),
+        llm_streamer(messages),
         media_type="text/plain; charset=utf-8",
         headers={
             "Cache-Control": "no-cache",
